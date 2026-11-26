@@ -3,13 +3,16 @@ const { createMapUrl } = require('./mapUrl.cjs');
 function calendarFailureResult(error, action = 'saved') {
   const detail = String(error?.message || error || '');
   const permissionDenied = /-1743|not authorized|not permitted|permission|权限/i.test(detail);
+  const timedOut = error?.code === 'ETIMEDOUT' || /timed out|timeout|超时/i.test(detail);
   const actionLabel = action === 'deleted' ? '删除' : '保存';
   return {
     status: 'failed',
     reason: 'calendar-access-failed',
     message: permissionDenied
       ? `事项已${actionLabel}，但无法同步到 macOS 日历。请在“系统设置 → 隐私与安全性 → 自动化”中允许 Task Manager Desktop 控制“日历”。`
-      : `事项已${actionLabel}，但同步到 macOS 日历失败。请确认系统“日历”中至少有一个可写日历，并检查自动化权限。`
+      : timedOut
+        ? `事项已${actionLabel}，但同步到 macOS 日历超时。请确认系统“日历”运行正常后重试。`
+        : `事项已${actionLabel}，但同步到 macOS 日历失败。请确认系统“日历”中至少有一个可写日历，并检查自动化权限。`
   };
 }
 

@@ -14,6 +14,12 @@ function createScriptEvent(initialValues) {
       configurable: true,
       get: () => () => values[property],
       set: (value) => {
+        if (property === 'startDate' && values.endDate && value.getTime() > values.endDate.getTime()) {
+          throw new Error('开始日期必须早于结束日期。 (-10025)');
+        }
+        if (property === 'endDate' && values.startDate && value.getTime() < values.startDate.getTime()) {
+          throw new Error('开始日期必须早于结束日期。 (-10025)');
+        }
         values[property] = value;
       }
     });
@@ -80,7 +86,7 @@ describe('macOS calendar sync', () => {
     const [file, args, options] = execFile.mock.calls[0];
     expect(file).toBe('/usr/bin/osascript');
     expect(args.slice(0, 4)).toEqual(['-l', 'JavaScript', '-e', expect.any(String)]);
-    expect(options).toMatchObject({ timeout: 15_000 });
+    expect(options).toMatchObject({ timeout: 30_000 });
     expect(JSON.parse(args.at(-1))).toMatchObject({
       taskId: 42,
       title: '拜访客户',
@@ -157,6 +163,33 @@ describe('macOS calendar sync', () => {
     });
     const payload = JSON.parse(execFile.mock.calls[0][1].at(-1));
     expect(payload).toMatchObject({ taskId: 45, title: '改期后的拜访' });
+  });
+
+  it('updates linked event dates cleanly when moving earlier as well as later', async () => {
+    const { events, execFile } = createCalendarHarness([
+      {
+        uid: 'event-45-early',
+        url: 'task-manager-desktop://task/450',
+        summary: '原下午会议',
+        startDate: new Date('2026-07-22T14:00'),
+        endDate: new Date('2026-07-22T15:00')
+      }
+    ]);
+    const syncTaskToCalendar = createMacCalendarSync({ platform: 'darwin', execFile });
+
+    const result = await syncTaskToCalendar({
+      id: 450,
+      title: '提前到上午的会议',
+      startTime: '2026-07-22T09:00',
+      endTime: '2026-07-22T10:00'
+    });
+
+    expect(result).toEqual({ status: 'updated', calendarName: '工作', eventId: 'event-45-early' });
+    expect(events[0].values).toMatchObject({
+      summary: '提前到上午的会议',
+      startDate: new Date('2026-07-22T09:00'),
+      endDate: new Date('2026-07-22T10:00')
+    });
   });
 
   it('deletes the Calendar event linked to a removed task', async () => {
@@ -295,5 +328,146 @@ describe('macOS calendar sync', () => {
     );
 
     expect(result).toEqual({ status: 'deleted', calendarName: '工作', eventId: 'event-48' });
+  });
+
+  it('skips macOS Scheduled Reminders virtual calendars when scanning and creating events', async () => {
+    const remindersQuerySpy = vi.fn(() => {
+      throw new Error('should not query Scheduled Reminders');
+    });
+    const normalEvents = [];
+    normalEvents.whose = (query) => () =>
+      normalEvents.filter((event) =>
+        Object.entries(query).every(([property, expected]) => event[property]() === expected)
+      );
+    const calendars = [
+      {
+        name: () => '计划的提醒事项',
+        writable: () => true,
+        events: { whose: remindersQuerySpy, push: vi.fn() }
+      },
+      {
+        name: () => 'Scheduled Reminders',
+        writable: () => true,
+        events: { whose: remindersQuerySpy, push: vi.fn() }
+      },
+      {
+        name: () => '日历',
+        writable: () => true,
+        events: normalEvents
+      }
+    ];
+    calendars.whose = (query) => () =>
+      calendars.filter((item) =>
+        Object.entries(query).every(([property, expected]) => item[property]() === expected)
+      );
+    let nextEventId = 1;
+    const calendarApp = {
+      calendars,
+      Event: (properties) => createScriptEvent({ ...properties, uid: `generated-${nextEventId++}` }),
+      delete: vi.fn()
+    };
+    const execFile = vi.fn((_file, args, _options, callback) => {
+      try {
+        const run = new Function('Application', `${args[3]}; return run;`)(() => calendarApp);
+        callback(null, run([args.at(-1)]), '');
+      } catch (error) {
+        callback(error, '', String(error.stack || error));
+      }
+    });
+    const syncTaskToCalendar = createMacCalendarSync({ platform: 'darwin', execFile });
+
+    const result = await syncTaskToCalendar({
+      id: 51,
+      title: '跳过提醒事项日历',
+      startTime: '2026-07-22T09:00',
+      endTime: '2026-07-22T10:00'
+    });
+
+    expect(result).toEqual({ status: 'synced', calendarName: '日历', eventId: 'generated-1' });
+    expect(remindersQuerySpy).not.toHaveBeenCalled();
+    expect(normalEvents).toHaveLength(1);
+  });
+
+  it('continues scanning remaining calendars if one calendar query throws', async () => {
+    const linkedEvents = [
+      createScriptEvent({
+        uid: 'event-52',
+        url: 'task-manager-desktop://task/52',
+        summary: '原任务',
+        startDate: new Date('2026-07-22T09:00'),
+        endDate: new Date('2026-07-22T10:00')
+      })
+    ];
+    linkedEvents.whose = (query) => () =>
+      linkedEvents.filter((event) =>
+        Object.entries(query).every(([property, expected]) => event[property]() === expected)
+      );
+    const calendars = [
+      {
+        name: () => '异常日历',
+        writable: () => true,
+        events: {
+          whose: () => () => {
+            throw new Error('AppleEvent handler failed');
+          }
+        }
+      },
+      {
+        name: () => '工作',
+        writable: () => true,
+        events: linkedEvents
+      }
+    ];
+    calendars.whose = (query) => () =>
+      calendars.filter((item) =>
+        Object.entries(query).every(([property, expected]) => item[property]() === expected)
+      );
+    const calendarApp = {
+      calendars,
+      Event: (properties) => createScriptEvent({ ...properties, uid: 'unused' }),
+      delete: vi.fn()
+    };
+    const execFile = vi.fn((_file, args, _options, callback) => {
+      try {
+        const run = new Function('Application', `${args[3]}; return run;`)(() => calendarApp);
+        callback(null, run([args.at(-1)]), '');
+      } catch (error) {
+        callback(error, '', String(error.stack || error));
+      }
+    });
+    const syncTaskToCalendar = createMacCalendarSync({ platform: 'darwin', execFile });
+
+    const result = await syncTaskToCalendar({
+      id: 52,
+      title: '更新后的任务',
+      startTime: '2026-07-22T11:00',
+      endTime: '2026-07-22T12:00'
+    });
+
+    expect(result).toEqual({ status: 'updated', calendarName: '工作', eventId: 'event-52' });
+    expect(linkedEvents[0].values.summary).toBe('更新后的任务');
+  });
+
+  it('reports a timeout error when osascript is terminated for exceeding timeout', async () => {
+    const execFile = vi.fn((_file, _args, _options, callback) => {
+      const error = Object.assign(new Error('Command failed: /usr/bin/osascript ...'), {
+        killed: true,
+        signal: 'SIGTERM'
+      });
+      callback(error, '', '');
+    });
+    const syncTaskToCalendar = createMacCalendarSync({ platform: 'darwin', execFile });
+
+    await expect(
+      syncTaskToCalendar({
+        id: 53,
+        title: '超时测试',
+        startTime: '2026-07-22T09:00',
+        endTime: '2026-07-22T10:00'
+      })
+    ).rejects.toMatchObject({
+      code: 'ETIMEDOUT',
+      message: '同步 macOS 日历超时'
+    });
   });
 });

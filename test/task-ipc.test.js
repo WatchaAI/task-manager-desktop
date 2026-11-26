@@ -258,6 +258,31 @@ describe('task IPC handlers', () => {
     expect(store.createTask).toHaveBeenCalledTimes(1);
   });
 
+  it('reports a timeout message when Calendar sync times out', async () => {
+    const ipcMain = createFakeIpcMain();
+    const createdTask = {
+      id: 18,
+      title: '超时同步测试',
+      startTime: '2026-07-22T14:00',
+      endTime: '2026-07-22T15:00'
+    };
+    const store = {
+      createTask: vi.fn(() => createdTask)
+    };
+    const timeoutError = Object.assign(new Error('同步 macOS 日历超时'), { code: 'ETIMEDOUT' });
+    const syncTaskToCalendar = vi.fn(() => Promise.reject(timeoutError));
+    registerTaskHandlers(ipcMain, store, { syncTaskToCalendar });
+
+    await expect(ipcMain.invoke('tasks:create', { title: '超时同步测试' })).resolves.toEqual({
+      ...createdTask,
+      calendarSync: {
+        status: 'failed',
+        reason: 'calendar-access-failed',
+        message: '事项已保存，但同步到 macOS 日历超时。请确认系统“日历”运行正常后重试。'
+      }
+    });
+  });
+
   it('stores one task when the same create request is triggered twice rapidly', async () => {
     const ipcMain = createFakeIpcMain();
     const createdTask = {

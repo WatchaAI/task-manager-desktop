@@ -1,8 +1,30 @@
 const { execFile: defaultExecFile } = require('node:child_process');
 
 const CALENDAR_EVENT_URL_PREFIX = 'task-manager-desktop://task/';
+const CALENDAR_SCRIPT_TIMEOUT_MS = 30_000;
 
 const CALENDAR_EVENT_LOOKUP_SCRIPT = String.raw`
+const IGNORED_REMINDERS_CALENDAR_NAMES = new Set([
+  'Scheduled Reminders',
+  '计划的提醒事项',
+  '排定的提醒事項',
+  '已排程的提醒事項',
+  '日時指定のリマインダー'
+]);
+
+function calendarName(calendar) {
+  try {
+    return String(calendar.name() || '').trim();
+  } catch (_error) {
+    return '';
+  }
+}
+
+function selectSyncCalendars(calendarApp) {
+  const writableCalendars = calendarApp.calendars.whose({ writable: true })();
+  return writableCalendars.filter((calendar) => !IGNORED_REMINDERS_CALENDAR_NAMES.has(calendarName(calendar)));
+}
+
 function eventTime(event, property) {
   try {
     return event[property]().getTime();
@@ -23,7 +45,12 @@ function findLinkedEvent(calendars, payload) {
   const marker = '${CALENDAR_EVENT_URL_PREFIX}' + payload.taskId;
 
   for (const calendar of calendars) {
-    const linkedEvents = calendar.events.whose({ url: marker })();
+    let linkedEvents = [];
+    try {
+      linkedEvents = calendar.events.whose({ url: marker })();
+    } catch (_error) {
+      continue;
+    }
     if (linkedEvents.length > 0) {
       return { calendar, event: linkedEvents[0], marker };
     }
@@ -35,7 +62,12 @@ function findLinkedEvent(calendars, payload) {
   }
 
   const legacyCalendar = calendars[0];
-  const candidates = legacyCalendar.events.whose({ summary: previousTask.title })();
+  let candidates = [];
+  try {
+    candidates = legacyCalendar.events.whose({ summary: previousTask.title })();
+  } catch (_error) {
+    return { marker };
+  }
   for (const event of candidates) {
     const existingUrl = eventText(event, 'url');
     if (
@@ -60,7 +92,7 @@ ${CALENDAR_EVENT_LOOKUP_SCRIPT}
 function run(argv) {
   const payload = JSON.parse(argv[0]);
   const calendarApp = Application('Calendar');
-  const writableCalendars = calendarApp.calendars.whose({ writable: true })();
+  const writableCalendars = selectSyncCalendars(calendarApp);
 
   if (writableCalendars.length === 0) {
     throw new Error('没有可写入的日历');
@@ -68,9 +100,18 @@ function run(argv) {
 
   const linked = findLinkedEvent(writableCalendars, payload);
   if (linked.event) {
+    const nextStartDate = new Date(payload.startTimeMs);
+    const nextEndDate = new Date(payload.endTimeMs);
+    const currentEndTimeMs = eventTime(linked.event, 'endDate');
+
     linked.event.summary = payload.title;
-    linked.event.startDate = new Date(payload.startTimeMs);
-    linked.event.endDate = new Date(payload.endTimeMs);
+    if (Number.isFinite(currentEndTimeMs) && payload.startTimeMs >= currentEndTimeMs) {
+      linked.event.endDate = nextEndDate;
+      linked.event.startDate = nextStartDate;
+    } else {
+      linked.event.startDate = nextStartDate;
+      linked.event.endDate = nextEndDate;
+    }
     linked.event.alldayEvent = payload.allDay;
     linked.event.description = payload.description;
     linked.event.location = payload.location;
@@ -109,7 +150,7 @@ ${CALENDAR_EVENT_LOOKUP_SCRIPT}
 function run(argv) {
   const payload = JSON.parse(argv[0]);
   const calendarApp = Application('Calendar');
-  const writableCalendars = calendarApp.calendars.whose({ writable: true })();
+  const writableCalendars = selectSyncCalendars(calendarApp);
 
   if (writableCalendars.length === 0) {
     throw new Error('没有可写入的日历');
@@ -133,11 +174,15 @@ function executeCalendarScript(execFile, script, payload) {
     execFile(
       '/usr/bin/osascript',
       ['-l', 'JavaScript', '-e', script, '--', JSON.stringify(payload)],
-      { timeout: 15_000, maxBuffer: 1024 * 1024 },
+      { timeout: CALENDAR_SCRIPT_TIMEOUT_MS, maxBuffer: 1024 * 1024 },
       (error, stdout, stderr) => {
         if (error) {
+          const timedOut = Boolean(error.killed || error.signal === 'SIGTERM' || error.code === 'ETIMEDOUT');
           const detail = String(stderr || error.message || '').trim();
-          const calendarError = new Error(detail || '无法写入 macOS 日历');
+          const calendarError = new Error(timedOut ? '同步 macOS 日历超时' : detail || '无法写入 macOS 日历');
+          if (timedOut) {
+            calendarError.code = 'ETIMEDOUT';
+          }
           calendarError.cause = error;
           reject(calendarError);
           return;
