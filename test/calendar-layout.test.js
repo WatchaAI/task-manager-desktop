@@ -10,5 +10,6 @@ describe('calendar layout', () => {
       /\.calendar-grid\s*\{[^}]*grid-template-rows:\s*32px repeat\(6, minmax\(0, 1fr\)\);/s
     );
     expect(styles).toMatch(/\.calendar-day-tasks\s*\{[^}]*overflow-y:\s*auto;/s);
+    expect(styles).toMatch(/\.calendar-day\.past-week\s*\{[^}]*padding:\s*4px 5px;/s);
   });
 });

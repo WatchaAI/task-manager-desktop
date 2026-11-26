@@ -2,6 +2,8 @@ import React from 'react';
 import { ChevronLeft, ChevronRight, Maximize2, Minimize2 } from 'lucide-react';
 import {
   buildCalendarDays,
+  buildCalendarGridTemplateRows,
+  getCalendarWeekStates,
   getTaskDateKeys,
   getTasksForCalendarDay,
   getUnscheduledTasks,
@@ -60,11 +62,14 @@ export function CalendarView({
   onScopeChange,
   expandedDateKey = null,
   onExpandedDateChange,
-  holidayByDate = {}
+  holidayByDate = {},
+  today = new Date()
 }) {
   const visibleTasks = tasks.filter((task) => task.status !== 'canceled');
   const days = buildCalendarDays(currentMonth);
-  const todayKey = toDateKey(new Date());
+  const todayKey = toDateKey(today);
+  const weekStates = getCalendarWeekStates(days, currentMonth, today);
+  const gridTemplateRows = buildCalendarGridTemplateRows(days, currentMonth, today);
   const unscheduledTasks = getUnscheduledTasks(visibleTasks);
   const expandedDay = days.find((day) => day.dateKey === expandedDateKey);
   const expandedDayTasks = expandedDay ? getTasksForCalendarDay(visibleTasks, expandedDay.dateKey) : [];
@@ -176,20 +181,33 @@ export function CalendarView({
           </div>
         </div>
       ) : (
-        <div className="calendar-grid" role="grid" aria-label={formatMonthTitle(currentMonth)}>
+        <div
+          className="calendar-grid"
+          role="grid"
+          aria-label={formatMonthTitle(currentMonth)}
+          style={{ gridTemplateRows }}
+        >
           {WEEKDAYS.map((weekday) => (
             <div className="calendar-weekday" role="columnheader" key={weekday}>
               {weekday}
             </div>
           ))}
-          {days.map((day) => {
+          {days.map((day, index) => {
             const dayTasks = getTasksForCalendarDay(visibleTasks, day.dateKey);
             const isToday = day.dateKey === todayKey;
+            const isPastWeek = Boolean(weekStates[Math.floor(index / 7)]?.isPastWeek);
             const holiday = holidayByDate[day.dateKey];
             const holidayText = holiday ? (holiday.isOffDay ? holiday.name : '调休上班') : '';
             return (
               <div
-                className={`calendar-day ${day.isCurrentMonth ? '' : 'outside-month'} ${isToday ? 'today' : ''}`}
+                className={[
+                  'calendar-day',
+                  day.isCurrentMonth ? '' : 'outside-month',
+                  isToday ? 'today' : '',
+                  isPastWeek ? 'past-week' : ''
+                ]
+                  .filter(Boolean)
+                  .join(' ')}
                 role="gridcell"
                 key={day.dateKey}
                 aria-label={`${formatDayLabel(day.date)}${holidayText ? `，${holidayText}` : ''}，${dayTasks.length}个任务`}

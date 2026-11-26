@@ -1,5 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
-import { buildCalendarDays, getTasksForCalendarDay } from '../src/calendar.js';
+import {
+  buildCalendarDays,
+  buildCalendarGridTemplateRows,
+  CALENDAR_ACTIVE_WEEK_ROW_SIZE,
+  CALENDAR_PAST_WEEK_ROW_SIZE,
+  getTasksForCalendarDay
+} from '../src/calendar.js';
 import { CalendarView } from '../src/CalendarView.jsx';
 
 function findElement(node, predicate) {
@@ -280,5 +286,71 @@ describe('calendar view', () => {
 
     expect(holidayChip).not.toBeNull();
     expect(holidayChip.props.children).toBe('测试节');
+  });
+
+  it('compacts past weeks in the current month while giving remaining weeks more height', () => {
+    const currentMonth = new Date(2026, 10, 1);
+    const today = new Date(2026, 10, 26);
+    const days = buildCalendarDays(currentMonth);
+
+    expect(buildCalendarGridTemplateRows(days, currentMonth, today)).toBe(
+      [
+        '32px',
+        CALENDAR_PAST_WEEK_ROW_SIZE,
+        CALENDAR_PAST_WEEK_ROW_SIZE,
+        CALENDAR_PAST_WEEK_ROW_SIZE,
+        CALENDAR_PAST_WEEK_ROW_SIZE,
+        CALENDAR_ACTIVE_WEEK_ROW_SIZE,
+        CALENDAR_ACTIVE_WEEK_ROW_SIZE
+      ].join(' ')
+    );
+
+    const view = CalendarView({
+      tasks: [],
+      currentMonth,
+      today,
+      onMonthChange: vi.fn(),
+      onOpenTask: vi.fn(),
+      onCreateTask: vi.fn(),
+      onExpandedDateChange: vi.fn()
+    });
+    const grid = findElement(view, (element) => element.props?.role === 'grid');
+    const pastWeekCell = findElement(
+      view,
+      (element) => element.props?.role === 'gridcell' && element.props?.['aria-label'] === '11月18日，0个任务'
+    );
+    const currentWeekCell = findElement(
+      view,
+      (element) => element.props?.role === 'gridcell' && element.props?.['aria-label'] === '11月26日，0个任务'
+    );
+    const futureWeekCell = findElement(
+      view,
+      (element) => element.props?.role === 'gridcell' && element.props?.['aria-label'] === '11月30日，0个任务'
+    );
+
+    expect(grid.props.style.gridTemplateRows).toBe(
+      `32px ${CALENDAR_PAST_WEEK_ROW_SIZE} ${CALENDAR_PAST_WEEK_ROW_SIZE} ${CALENDAR_PAST_WEEK_ROW_SIZE} ${CALENDAR_PAST_WEEK_ROW_SIZE} ${CALENDAR_ACTIVE_WEEK_ROW_SIZE} ${CALENDAR_ACTIVE_WEEK_ROW_SIZE}`
+    );
+    expect(pastWeekCell.props.className).toContain('past-week');
+    expect(currentWeekCell.props.className).not.toContain('past-week');
+    expect(futureWeekCell.props.className).not.toContain('past-week');
+  });
+
+  it('keeps equal week heights for non-current months and the first week of the current month', () => {
+    const today = new Date(2026, 10, 26);
+    const previousMonth = new Date(2026, 9, 1);
+    const nextMonth = new Date(2026, 11, 1);
+    const firstWeekToday = new Date(2026, 10, 1);
+    const currentMonth = new Date(2026, 10, 1);
+
+    expect(buildCalendarGridTemplateRows(buildCalendarDays(previousMonth), previousMonth, today)).toBe(
+      '32px repeat(6, minmax(0, 1fr))'
+    );
+    expect(buildCalendarGridTemplateRows(buildCalendarDays(nextMonth), nextMonth, today)).toBe(
+      '32px repeat(6, minmax(0, 1fr))'
+    );
+    expect(
+      buildCalendarGridTemplateRows(buildCalendarDays(currentMonth), currentMonth, firstWeekToday)
+    ).toBe('32px repeat(6, minmax(0, 1fr))');
   });
 });
