@@ -610,6 +610,11 @@ h1 {
   border-right: 0;
 }
 
+.calendar-day.compact-week {
+  gap: 2px;
+  padding: 4px 5px;
+}
+
 .calendar-day.past-week {
   gap: 2px;
   padding: 4px 5px;

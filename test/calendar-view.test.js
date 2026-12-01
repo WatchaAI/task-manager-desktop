@@ -3,7 +3,9 @@ import {
   buildCalendarDays,
   buildCalendarGridTemplateRows,
   CALENDAR_ACTIVE_WEEK_ROW_SIZE,
+  CALENDAR_EMPTY_WEEK_ROW_SIZE,
   CALENDAR_PAST_WEEK_ROW_SIZE,
+  CALENDAR_SINGLE_TASK_WEEK_ROW_SIZE,
   getTasksForCalendarDay
 } from '../src/calendar.js';
 import { CalendarView } from '../src/CalendarView.jsx';
@@ -306,7 +308,12 @@ describe('calendar view', () => {
     );
 
     const view = CalendarView({
-      tasks: [],
+      tasks: [
+        { id: 1, title: '本周任务1', startTime: '2026-11-26T09:00', endTime: '2026-11-26T10:00', status: 'todo' },
+        { id: 2, title: '本周任务2', startTime: '2026-11-26T14:00', endTime: '2026-11-26T15:00', status: 'todo' },
+        { id: 3, title: '下周任务1', startTime: '2026-11-30T09:00', endTime: '2026-11-30T10:00', status: 'todo' },
+        { id: 4, title: '下周任务2', startTime: '2026-11-30T14:00', endTime: '2026-11-30T15:00', status: 'todo' }
+      ],
       currentMonth,
       today,
       onMonthChange: vi.fn(),
@@ -321,19 +328,81 @@ describe('calendar view', () => {
     );
     const currentWeekCell = findElement(
       view,
-      (element) => element.props?.role === 'gridcell' && element.props?.['aria-label'] === '11月26日，0个任务'
+      (element) => element.props?.role === 'gridcell' && element.props?.['aria-label'] === '11月26日，2个任务'
     );
     const futureWeekCell = findElement(
       view,
-      (element) => element.props?.role === 'gridcell' && element.props?.['aria-label'] === '11月30日，0个任务'
+      (element) => element.props?.role === 'gridcell' && element.props?.['aria-label'] === '11月30日，2个任务'
     );
 
     expect(grid.props.style.gridTemplateRows).toBe(
       `32px ${CALENDAR_PAST_WEEK_ROW_SIZE} ${CALENDAR_PAST_WEEK_ROW_SIZE} ${CALENDAR_PAST_WEEK_ROW_SIZE} ${CALENDAR_PAST_WEEK_ROW_SIZE} ${CALENDAR_ACTIVE_WEEK_ROW_SIZE} ${CALENDAR_ACTIVE_WEEK_ROW_SIZE}`
     );
     expect(pastWeekCell.props.className).toContain('past-week');
+    expect(pastWeekCell.props.className).toContain('compact-week');
     expect(currentWeekCell.props.className).not.toContain('past-week');
+    expect(currentWeekCell.props.className).not.toContain('compact-week');
     expect(futureWeekCell.props.className).not.toContain('past-week');
+    expect(futureWeekCell.props.className).not.toContain('compact-week');
+  });
+
+  it('compacts weeks with no tasks or at most one task per day', () => {
+    const nextMonth = new Date(2026, 11, 1); // Dec 2026: week 1 starts Nov 30
+    const today = new Date(2026, 10, 26);
+    const tasks = [
+      // Week 1 (Nov 30 - Dec 6): 0 visible tasks (1 canceled task ignored)
+      { id: 1, title: '已取消任务', startTime: '2026-12-01T09:00', endTime: '2026-12-01T10:00', status: 'canceled' },
+      // Week 2 (Dec 7 - Dec 13): at most 1 task per day (including multi-day task on Dec 8-9)
+      { id: 2, title: '周一任务', startTime: '2026-12-07T09:00', endTime: '2026-12-07T10:00', status: 'todo' },
+      { id: 3, title: '跨两天任务', startTime: '2026-12-08T09:00', endTime: '2026-12-09T18:00', status: 'in_progress' },
+      // Week 3 (Dec 14 - Dec 20): 2 tasks on Dec 15 -> active row height
+      { id: 4, title: '周二早会', startTime: '2026-12-15T09:00', endTime: '2026-12-15T10:00', status: 'todo' },
+      { id: 5, title: '周二评审', startTime: '2026-12-15T14:00', endTime: '2026-12-15T15:00', status: 'todo' },
+      // Week 4 (Dec 21 - Dec 27): 0 tasks -> empty row height
+      // Week 5 (Dec 28 - Jan 3): 1 task on Dec 31 -> single-task row height
+      { id: 6, title: '年底总结', startTime: '2026-12-31T16:00', endTime: '2026-12-31T17:00', status: 'todo' }
+      // Week 6 (Jan 4 - Jan 10): 0 tasks -> empty row height
+    ];
+
+    const view = CalendarView({
+      tasks,
+      currentMonth: nextMonth,
+      today,
+      onMonthChange: vi.fn(),
+      onOpenTask: vi.fn(),
+      onCreateTask: vi.fn(),
+      onExpandedDateChange: vi.fn()
+    });
+    const grid = findElement(view, (element) => element.props?.role === 'grid');
+    const emptyWeekCell = findElement(
+      view,
+      (element) => element.props?.role === 'gridcell' && element.props?.['aria-label'] === '12月1日，0个任务'
+    );
+    const singleTaskWeekCell = findElement(
+      view,
+      (element) => element.props?.role === 'gridcell' && element.props?.['aria-label'] === '12月8日，1个任务'
+    );
+    const busyWeekCell = findElement(
+      view,
+      (element) => element.props?.role === 'gridcell' && element.props?.['aria-label'] === '12月15日，2个任务'
+    );
+
+    expect(grid.props.style.gridTemplateRows).toBe(
+      [
+        '32px',
+        CALENDAR_EMPTY_WEEK_ROW_SIZE,
+        CALENDAR_SINGLE_TASK_WEEK_ROW_SIZE,
+        CALENDAR_ACTIVE_WEEK_ROW_SIZE,
+        CALENDAR_EMPTY_WEEK_ROW_SIZE,
+        CALENDAR_SINGLE_TASK_WEEK_ROW_SIZE,
+        CALENDAR_EMPTY_WEEK_ROW_SIZE
+      ].join(' ')
+    );
+    expect(emptyWeekCell.props.className).toContain('compact-week');
+    expect(emptyWeekCell.props.className).not.toContain('past-week');
+    expect(singleTaskWeekCell.props.className).toContain('compact-week');
+    expect(singleTaskWeekCell.props.className).not.toContain('past-week');
+    expect(busyWeekCell.props.className).not.toContain('compact-week');
   });
 
   it('keeps equal week heights for non-current months and the first week of the current month', () => {
